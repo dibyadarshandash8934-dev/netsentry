@@ -1,0 +1,51 @@
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: netsentry
+      POSTGRES_USER: netsentry
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-netsentry-local}
+    volumes:
+      - netsentry-db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U netsentry -d netsentry"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+  redis:
+    image: redis:7-alpine
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+  api:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    environment:
+      DATABASE_URL: postgresql+psycopg://netsentry:${POSTGRES_PASSWORD:-netsentry-local}@db:5432/netsentry
+      NETSENTRY_API_KEY: ${NETSENTRY_API_KEY:-local-development-key}
+      NETSENTRY_JWT_SECRET: ${NETSENTRY_JWT_SECRET:-netsentry-local-development-secret-change-me}
+      NETSENTRY_ADMIN_USER: ${NETSENTRY_ADMIN_USER:-admin}
+      NETSENTRY_ADMIN_PASSWORD: ${NETSENTRY_ADMIN_PASSWORD:-change-this-local-password}
+      CORS_ORIGINS: http://localhost:5173
+      REDIS_URL: redis://redis:6379/0
+    ports:
+      - "8000:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+  frontend:
+    build:
+      context: frontend
+    environment:
+      VITE_API_BASE_URL: http://localhost:8000
+    ports:
+      - "5173:5173"
+    depends_on:
+      - api
+volumes:
+  netsentry-db:
