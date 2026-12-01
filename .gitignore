@@ -18,3 +18,14 @@ __pycache__/
 # Environment
 .env
 venv/
+.venv/
+
+# Application dependencies and build artifacts
+frontend/node_modules/
+frontend/dist/
+frontend/*.tsbuildinfo
+frontend/vite.config.js
+frontend/vite.config.d.ts
+backend/netsentry.db
+netsentry.db
+*.sqlite3

@@ -12,7 +12,7 @@ import time
 TARGET_IP = "192.168.0.1"
 
 # These are the specific ports you mapped in feature_engineer.py
-PORTS_TO_SCAN = 
+PORTS_TO_SCAN = [21, 22, 23, 25, 53, 80, 110, 143, 443, 3389]
 
 def simulate_port_scan():
     print("\n" + "="*50)

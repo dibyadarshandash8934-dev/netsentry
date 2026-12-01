@@ -8,9 +8,10 @@ Implements 3-level escalation: warning → alert → block
 
 import os
 import joblib
-from scapy.all import sniff, IP
+import hashlib
+from scapy.all import sniff, IP, TCP, UDP
 
-from preprocessing import preprocess_input
+from preprocessing import preprocess_input, FEATURE_COLUMNS
 from traffic_analyzer import analyze_traffic
 from feature_engineer import extract_features
 from logger import initialize_log, log_attack
@@ -28,6 +29,8 @@ if not os.path.exists(MODEL_PATH):
 
 model = joblib.load(MODEL_PATH)
 print("[INFO] Weighted Ensemble model loaded successfully")
+with open(MODEL_PATH, "rb") as model_file:
+    MODEL_VERSION = hashlib.sha256(model_file.read()).hexdigest()[:16]
 
 # ─── Attack Detection Threshold ───────────────────────────────────────
 # Lowered from default 0.5 to reduce missed attacks (False Negatives)
@@ -62,6 +65,7 @@ def process_packet(packet):
                 dst_ip        = dst_ip,
                 flag          = packet_features.get("flag", 0)
             )
+            rule_severity = severity
 
             # Step 3 — Merge features correctly
             # Start with packet_features as base
@@ -95,23 +99,72 @@ def process_packet(packet):
             if severity == "block":
                 print(f"[BLOCK]   Attack from {src_ip} | Type: {attack_type} | Confidence: {confidence}")
                 action = handle_ip(src_ip, "block")
-                log_attack(src_ip, attack_type, confidence, "block", action)
+                log_attack(src_ip, attack_type, confidence, "block", action, _alert_context(packet, features, attack_proba, severity, rule_severity))
 
             elif severity == "alert":
                 print(f"[ALERT]   High traffic from {src_ip} | Type: {attack_type} | Confidence: {confidence}")
                 action = handle_ip(src_ip, "alert")
-                log_attack(src_ip, attack_type, confidence, "alert", action)
+                log_attack(src_ip, attack_type, confidence, "alert", action, _alert_context(packet, features, attack_proba, severity, rule_severity))
 
             elif severity == "warning":
                 print(f"[WARNING] Suspicious traffic from {src_ip} | Confidence: {confidence}")
                 action = handle_ip(src_ip, "warning")
-                log_attack(src_ip, attack_type, confidence, "warning", action)
+                log_attack(src_ip, attack_type, confidence, "warning", action, _alert_context(packet, features, attack_proba, severity, rule_severity))
 
             else:
                 print(f"[OK]      Normal traffic from {src_ip} | Confidence: {confidence}")
 
     except Exception as e:
         print(f"[ERROR] Failed to process packet: {e}")
+
+
+def _alert_context(packet, features, attack_probability, severity, rule_severity=None):
+    """Build reproducible evidence for an alert without retaining packet payloads."""
+    ip_layer = packet[IP]
+    destination_port = None
+    protocol = str(ip_layer.proto)
+    if packet.haslayer(TCP):
+        destination_port = int(packet[TCP].dport)
+        protocol = "tcp"
+    elif packet.haslayer(UDP):
+        destination_port = int(packet[UDP].dport)
+        protocol = "udp"
+    elif packet.haslayer("ICMP"):
+        protocol = "icmp"
+    feature_importance = []
+    try:
+        random_forest = model.named_estimators_["rf"]
+        ranked = sorted(enumerate(random_forest.feature_importances_), key=lambda item: item[1], reverse=True)[:5]
+        feature_importance = [
+            {"feature": FEATURE_COLUMNS[index], "importance": round(float(value), 5), "observed_value": features.get(FEATURE_COLUMNS[index])}
+            for index, value in ranked
+        ]
+    except (AttributeError, KeyError, IndexError, TypeError):
+        pass
+    return {
+        "destination_ip": ip_layer.dst,
+        "destination_port": destination_port,
+        "protocol": protocol,
+        "attack_probability": round(float(attack_probability), 4),
+        "decision_threshold": ATTACK_THRESHOLD,
+        "model_version": MODEL_VERSION,
+        "evidence": {
+            "feature_values": {key: float(value) if hasattr(value, "item") else value for key, value in features.items()},
+            "global_feature_importance": feature_importance,
+            "heuristic": {
+                "name": "sliding_window_packet_count",
+                "triggered": rule_severity is not None,
+                "severity": rule_severity,
+                "time_window_seconds": 5,
+                "warning_packets": 100,
+                "alert_packets": 150,
+                "block_packets": 200,
+                "observed_count": features.get("count"),
+            },
+            "decision_source": "heuristic_and_model" if rule_severity else "model",
+            "explanation_scope": "recorded model probability, threshold, input features, and packet-count heuristic; feature ranks are global Random Forest importance context, not local attribution",
+        },
+    }
 
 
 def start_monitoring():
